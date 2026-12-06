@@ -9,52 +9,64 @@ client = genai.Client()
 
 historico: list[types.Content] = []
 
-def conversar(mensagem_user: str, base_vetorial: list[dict], limiar_minimo: float = 0.40) -> str:
+def conversar(mensagem_user: str, base_vetorial: list[dict], limiar_minimo: float = 0.6) -> str:
     vetor_mensagem = gerar_embedding(mensagem_user)
 
-    ranqueados = sorted(
-        base_vetorial,
-        key=lambda item: similaridade_cosseno(vetor_mensagem, item["vetor"]),
-        reverse=True
-    )
-
-    melhores = []
-    for item in ranqueados[:3]:
+    ranqueados = []
+    for item in base_vetorial:
         score = similaridade_cosseno(vetor_mensagem, item["vetor"])
-        melhores.append((score, item["id"], item["texto"]))
+        ranqueados.append((score, item["id"], item["texto"]))
 
-    melhores_score = melhores[0][0] if melhores else 0.0
+    ranqueados.sort(key=lambda tupla: tupla[0], reverse=True)
+    melhores = ranqueados[:3]
+    melhor_score = melhores[0][0] if melhores else 0.0
 
-    if melhores_score < limiar_minimo:
-        contexto_recuperado = "Nenhum trecho relevante encontrado na base documental."
-    else:
-        contexto_recuperado = "\n".join(
+    if melhor_score >= limiar_minimo:
+        trechos = "\n".join(
             f"[Chunk {chunk_id} | score={score:.4f}]: {texto_chunk}"
             for score, chunk_id, texto_chunk in melhores
+            if score >= limiar_minimo 
         )
 
-    mensagem_com_contexto = (
-        f"Contexto recuperado:\n{contexto_recuperado}\n\n"
-        f"Pergunta do usuário: {mensagem_user}"
-    )
+        mensagem_enviada = (
+            f"Base relevante encontrada:\n{trechos}\n\n"
+            f"Pergunta: {mensagem_user}"
+        )
+
+        instrucao = (
+            "Você é um assistente técnico. Quando houver 'Base relevante encontrada', "
+            "responda priorizando e respeitando estritamente os fatos desses trechos, "
+            "sem inventar dados que não estejam ali. "
+            "informando que a resposta atual provém da base de dados."
+        )
+
+    else:
+        mensagem_enviada = (
+            f"(Sem trecho forte na base documental para esta consulta; score máximo={melhor_score:.4f})\n"
+            f"Mensagem: {mensagem_user}"
+        )
+
+        instrucao = (
+            "Você é um assistente útil e direto. Não há trecho relevante da base documental "
+            "para esta mensagem: responda normalmente como assistente geral em conversas "
+            "cotidianas ou dúvidas fora da base, sem fingir que isso veio do protocolo, "
+            "informando que a resposta atual não provém da base de dados."
+        )
+
 
     historico.append(
         types.Content(
             role='user',
-            parts=[types.Part.from_text(text=mensagem_com_contexto)]
+            parts=[types.Part.from_text(text=mensagem_enviada)]
         )
     )
 
     resposta = client.models.generate_content(
         model="gemini-3.5-flash-lite",
-        contents=historico,
+        contents=historico, 
         config=types.GenerateContentConfig(
-            system_instruction= "Você é um assistente técnico. Responda APENAS com base no "
-                "'Contexto recuperado' fornecido na mensagem do usuário. "
-                "Não use conhecimento externo. Se o contexto não contiver "
-                "informações suficientes, responda exatamente: "
-                "'O texto base não contém informações suficientes para responder essa pergunta.'",
-            temperature=0.1
+            system_instruction= instrucao,
+            temperature=0.2
         )
     )
 
@@ -126,15 +138,17 @@ if __name__ == "__main__":
     """
 
     base_vetorial = montar_base_vetorial(protocolo_exemplo)
-    print("Chat iniciado! Digite 'exit' para sair.")
+    print("Chat iniciado! Digite 'exit' para sair.\n")
 
     while True:
-        pergunta = input("Você: ").strip()
+        pergunta = input("\nVocê: ").strip()
 
         if not pergunta:
             continue
 
         if pergunta.lower() == "exit":
+            print("\nEncerrando o chat.")
             break
 
-        print(conversar(pergunta, base_vetorial))
+        resposta = conversar(pergunta, base_vetorial)
+        print(f"\nIA:\n{resposta}\n{'-' * 50}")
